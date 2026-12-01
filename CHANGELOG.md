@@ -18,8 +18,11 @@ their own; those entries say which published release first included them.
   none can be met the message gives no figure. Published only on the owner's go.
 - The bundled fallback policy lists card and Affirm for on-platform claim
   settlement (Klarna removed), matching the live `/api/public/v1/policy`
-  payload: Klarna is not offered for claim settlement. Rental checkout is
-  unchanged. Published only on the owner's go.
+  payload: Klarna is not offered for claim settlement. Published only on the
+  owner's go.
+- The owner pitch names Affirm only for buy now, pay later at checkout (Klarna
+  removed): Klarna is ineligible on RIGShare's Stripe account and is not offered
+  at rental checkout either. Published only on the owner's go.
 
 ## [2.2.2] — not published
 

@@ -3220,7 +3220,7 @@ function renderEconomics(policy: NormalizedPolicy): string[] {
     }; doesn't reduce your payout`,
     `- RIGShare holds NO security deposit. Physical listings may DISPLAY an owner-stated deposit figure (deposit_display_cents: null means none stated, 0 means the owner requires none); it is never held or charged unless the renter expressly accepts a damage claim, and an accepted claim is never charged above it. METERED per-minute Tech sessions display no figure; the renter authorizes a usage budget instead`,
     "- Payouts via Stripe Connect: your share is released to your Stripe account 48 hours after the rental is complete, once RIGShare payments are running (releases wait while payments are paused); the bank deposit then follows Stripe's payout schedule",
-    "- Buy-now-pay-later at checkout where offered (Klarna, Affirm)",
+    "- Buy-now-pay-later at checkout where offered (Affirm)",
     "",
   ];
 }
