@@ -137,7 +137,7 @@ const BUNDLED_POLICY = {
   // `student: null` — no student-specific listing cap is published. null means
   // "no student-specific cap exists"; it is not zero and must never be rendered
   // as "unlimited".
-  listing_caps: { free: 5, pro: 15, enterprise: -1, student: null as number | null },
+  listing_caps: { free: 5, pro: 15, enterprise: 1000, student: null as number | null },
   // RIGShare holds NO deposit on any new booking. Mirrors the live /policy
   // payload's security_deposit block. `rate`/`min_cents` are kept as keys (0)
   // for older consumers; `tiers` are dormant — no tier is applied to any
@@ -204,7 +204,7 @@ const BUNDLED_POLICY = {
   claim_settlement: {
     available: null as boolean | null, // unknown here: the live /policy value is authoritative (false while payments are paused)
     optional: true,
-    methods: ["card", "klarna", "affirm"],
+    methods: ["card", "affirm"],
     partial_payments_allowed: true,
     auto_resolves_on_full_payment: true,
     renter_pays_admin_fee: true,
@@ -384,6 +384,9 @@ const quoteOutputSchema = {
   rate_hourly_usd: z.string().nullish(),
   min_budget_cents: z.number().nullish(),
   min_budget_usd: z.string().nullish(),
+  // The minimum charge before tax once a session starts (null = none applies). Echo it on create.
+  minimum_charge_cents: z.number().nullish(),
+  minimum_charge_usd: z.string().nullish(),
   presets: z.array(looseRecord()).nullish(),
 } as const;
 
@@ -437,11 +440,13 @@ const BOOKING_PARAM_DOCS = {
     "ISO 8601 date or date-time. A date alone is read as UTC midnight (the previous afternoon or evening in US time zones), so for HOURLY and FOUR_HOURS send a date-time with a UTC offset in the equipment's local time, e.g. 2026-09-15T08:00:00-05:00.",
   end_date: "ISO 8601 date or date-time, after start_date. Same format rules as start_date.",
   duration_type:
-    "Pricing unit. HOURLY bills every started hour between start and end; it is accepted only for remote-access listings that set an hourly rate (a physical listing refuses it with code hourly_requires_remote). FOUR_HOURS bills 4-hour blocks, needs the listing's own 4-hour rate and must start by 4:00 PM equipment-local time. A period the owner has not priced is refused with code rate_not_offered. DAILY bills per day; WEEKLY per started 7 days and MONTHLY per started 30 days at the listing's weekly or monthly rate, or per day at the daily rate when the owner set no weekly or monthly rate (rental_rate_cents is then the daily rate). A booking shorter than the listing's minimum rental is refused with code below_minimum_rental. On a listing whose minimum rental is 3 days or 1 week, the 4-hour rate is not published (rates.four_hour is null) and FOUR_HOURS is not listed among the accepted duration types, because a single 4-hour block can never meet that minimum. A fixed-price booking whose rental and add-ons total less than the minimum for that booking is refused with code below_minimum_amount; the message states the minimum in dollars and the agent API adds it in cents.",
+    "Pricing unit. HOURLY bills every started hour between start and end; it is accepted only for remote-access listings that set an hourly rate (a physical listing refuses it with code hourly_requires_remote). FOUR_HOURS bills 4-hour blocks, needs the listing's own 4-hour rate and must start by 4:00 PM equipment-local time. A period the owner has not priced is refused with code rate_not_offered. DAILY bills per day; WEEKLY per started 7 days and MONTHLY per started 30 days at the listing's weekly or monthly rate, or per day at the daily rate when the owner set no weekly or monthly rate (rental_rate_cents is then the daily rate). A booking shorter than the listing's minimum rental is refused with code below_minimum_rental. On a listing whose minimum rental is 3 days or 1 week, the 4-hour rate is not published (rates.four_hour is null) and FOUR_HOURS is not listed among the accepted duration types, because a single 4-hour block can never meet that minimum. A fixed-price booking whose rental and add-ons total less than the minimum for that booking is refused with code below_minimum_amount; when a minimum exists for that booking the message states it in dollars and the agent API adds it in cents, and when none can be met the message gives no figure.",
   pickup_type:
     "SELF_PICKUP, or OWNER_DELIVERY (adds the owner's delivery fee). rigshare_create_booking refuses OWNER_DELIVERY on a listing that does not offer delivery and on any remote-access listing; rigshare_quote_booking does not check this, so a quote can succeed for a booking that will be refused. Omitted = REMOTE_ACCESS, which is treated as self pickup; whether a booking is remote comes from the listing itself.",
   budget_usd:
-    "METERED listings only, and required for them: the maximum session spend to authorize, in USD, fees included. Only the minutes actually used are charged. rigshare_quote_booking returns the minimum budget and presets.",
+    "METERED listings only, and required for them: the maximum session spend to authorize, in USD, fees included. The minutes actually used are charged, with a minimum charge once a session starts (not if the owner's machine ends it). rigshare_quote_booking returns the minimum charge, the minimum budget and presets.",
+  acknowledged_minimum_charge_cents:
+    "METERED listings only, and required for them: the minimum_charge_cents from rigshare_quote_booking that you showed the renter (0 when the quote returned null). Refused with code meter_minimum_ack_required when missing, and with 409 meter_minimum_changed when RIGShare's figure is higher; nothing is booked or charged then.",
   coverage_path:
     "Required for physical (non-remote) equipment. WAIVER = the renter accepts RIGShare's Liability Acknowledgment Waiver (only with the renter's explicit, informed consent); BYOCOI = the renter will provide their own certificate of insurance.",
   waiver_version: "Version of the waiver the renter accepted. Omit to use the current version.",
@@ -793,6 +798,12 @@ registerRigTool(
         .optional()
         .describe(BOOKING_PARAM_DOCS.pickup_type),
       budget_usd: z.number().min(0.5).max(25000).optional().describe(BOOKING_PARAM_DOCS.budget_usd),
+      acknowledged_minimum_charge_cents: z
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe(BOOKING_PARAM_DOCS.acknowledged_minimum_charge_cents),
       coverage_path: z.enum(["WAIVER", "BYOCOI"]).optional().describe(BOOKING_PARAM_DOCS.coverage_path),
       waiver_version: z.string().max(50).optional().describe(BOOKING_PARAM_DOCS.waiver_version),
       qualification_answers: z
@@ -2014,7 +2025,7 @@ async function listMyBookings(args: Record<string, unknown>) {
     const moneyLine = isMetered
       ? b.meterBilledCents != null
         ? `   Metered (per-minute) · Settled: $${(b.meterBilledCents / 100).toFixed(2)} of $${((b.meterBudgetCents || 0) / 100).toFixed(2)} budget`
-        : `   Metered (per-minute) · Budget authorized: $${((b.meterBudgetCents || b.totalAmount || 0) / 100).toFixed(2)} (charged only for minutes used)`
+        : `   Metered (per-minute) · Budget authorized: $${((b.meterBudgetCents || b.totalAmount || 0) / 100).toFixed(2)} (charged for minutes used; a minimum charge may apply)`
       : `   Total: $${((b.totalAmount || 0) / 100).toFixed(2)}${depositPart}`;
     return [
       `${i + 1}. ${b.confirmationCode}: ${b.status}`,
@@ -2110,11 +2121,14 @@ async function quoteBooking(args: Record<string, unknown>) {
         ``,
         `Rate: ${d.rate_hourly_usd || dollars(d.rate_hourly_cents)}/hr`,
         `Minimum session budget: ${d.min_budget_usd || dollars(d.min_budget_cents)}`,
+        typeof d.minimum_charge_cents === "number"
+          ? `Minimum charge: ${d.minimum_charge_usd || dollars(d.minimum_charge_cents)} before tax once you connect and your session starts (not if the owner's machine ends it). Echo minimum_charge_cents as acknowledged_minimum_charge_cents when booking.`
+          : "",
         `Security deposit: $0.00 (metered sessions have no deposit)`,
         presetLines.length ? `\nBudget presets:\n${presetLines.join("\n")}` : "",
         ``,
         d.disclaimer ||
-          "This is an estimate; nothing is charged. You authorize a budget and pay only for the minutes actually used.",
+          "This is an estimate; nothing is charged. You authorize a budget and pay for the minutes actually used, with a minimum charge once a session starts.",
         ``,
         `To book, call rigshare_create_booking with budget_usd set to your authorized session spend.`,
       ]
@@ -2170,6 +2184,10 @@ async function createBooking(args: Record<string, unknown>) {
   if (typeof args.budget_usd === "number") {
     body.meter_budget_cents = Math.round(args.budget_usd * 100);
   }
+  // METERED listings: the minimum charge the renter was shown.
+  if (typeof args.acknowledged_minimum_charge_cents === "number") {
+    body.acknowledged_minimum_charge_cents = args.acknowledged_minimum_charge_cents;
+  }
   // Coverage + qualification passthrough (physical equipment).
   if (args.coverage_path) body.coverage_path = args.coverage_path;
   if (args.waiver_version) body.waiver_version = args.waiver_version;
@@ -2195,7 +2213,7 @@ async function createBooking(args: Record<string, unknown>) {
   const moneyLines = isMetered
     ? [
         `Billing: METERED (per minute), budget authorized: $${((d.meter_budget_cents || d.total_amount || 0) / 100).toFixed(2)}`,
-        `You are only charged for minutes used; no deposit is held.`,
+        `You are charged for the minutes used, with the quote's minimum charge once a session starts; no deposit is held.`,
       ]
     : [
         `Total: $${((d.total_amount || 0) / 100).toFixed(2)}`,
@@ -2989,11 +3007,22 @@ async function publishListing(args: Record<string, unknown>) {
   );
   if (res.error) {
     const code = (res.data as any)?.code;
+    // The top plan (Enterprise, capped at 1,000 listings) has no plan to upgrade to.
+    // The response names no plan, so read the cap from the refusal text ("listing
+    // limit (1,000)" / "Listing limit reached (1,000)") or its support line.
+    // 1000 is the server's Enterprise listing cap (this package cannot import the server's
+    // plan table, which points back here): change both together.
+    const limitMatch = /listing limit(?: reached)? \(([\d,]+)\)/i.exec(res.error);
+    const maxAllowed = limitMatch ? Number(limitMatch[1].replace(/,/g, "")) : NaN;
+    const atTopPlan =
+      /support@rigshare\.app for a higher limit/i.test(res.error) || (Number.isFinite(maxAllowed) && maxAllowed >= 1000);
     const hint =
       code === "ID_NOT_VERIFIED"
         ? "The owner must complete identity verification in the RIGShare app, then retry."
         : code === "STRIPE_CONNECT_REQUIRED"
           ? "The owner must finish payout setup (Stripe Connect) in the RIGShare app, then retry. While RIGShare payments are paused that setup cannot be started or continued, so the listing normally stays a draft until payments resume (if Stripe was already reviewing the owner's setup, retry once it completes)."
+          : code === "TIER_LIMIT" && atTopPlan
+            ? "The owner's plan (Enterprise, the top plan) has reached its listing limit. Live, paused and in-review listings count toward it (drafts do not). Delete another listing (one with no active booking) in the RIGShare app, then retry; pausing a listing does not free a slot. Contact support@rigshare.app for a higher limit."
           : code === "TIER_LIMIT"
             ? "The owner's plan has reached its listing limit. Live, paused and in-review listings count toward it (drafts do not). Upgrade the plan, or delete another listing (one with no active booking) in the RIGShare app, then retry; pausing a listing does not free a slot. While RIGShare payments are paused a new plan cannot be bought, so deleting a listing is the only option until they resume."
             : code === "REPLACEMENT_VALUE_REQUIRED"
@@ -3158,7 +3187,7 @@ function capLabel(n: number | null | undefined): string {
   // "Unlimited" would be a positive claim invented out of an absence.
   if (n === -1) return "Unlimited";
   if (n == null) return "Not published";
-  return `${n} listing${n === 1 ? "" : "s"}`;
+  return `${n.toLocaleString("en-US")} listing${n === 1 ? "" : "s"}`;
 }
 /**
  * Render the "## Economics" block from the policy payload, so a published

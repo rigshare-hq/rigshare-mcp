@@ -34,7 +34,7 @@ const EXPECTED_TOOLS = {
   rigshare_create_booking: [
     "equipment_id", "start_date", "end_date", "duration_type", "pickup_type",
     "budget_usd", "coverage_path", "waiver_version", "qualification_answers",
-    "qualification_version", "idempotency_key",
+    "qualification_version", "idempotency_key", "acknowledged_minimum_charge_cents",
   ],
   rigshare_create_listing: [
     "title", "description", "category", "make", "model", "year", "condition",
@@ -329,7 +329,7 @@ check(
   "onboarding: renders bundled economics (Free 15% / Pro 10% / Enterprise 7%)",
   fallbackTxt.includes("| Free | $0 | 15% | 5 listings |") &&
     fallbackTxt.includes("| Pro | $49.99 | 10% | 15 listings |") &&
-    fallbackTxt.includes("| Enterprise | $149.99 | 7% | Unlimited |"),
+    fallbackTxt.includes("| Enterprise | $149.99 | 7% | 1,000 listings |"),
 );
 check(
   // The bundled fallback CANNOT know whether RIGShare's reduced student rate

@@ -11,6 +11,16 @@ their own; those entries say which published release first included them.
 
 ## [Unreleased]
 
+### Changed
+- The `duration_type` description no longer promises a minimum figure on every
+  `below_minimum_amount` refusal: when a minimum exists for that booking the
+  message states it in dollars and the agent API adds it in cents, and when
+  none can be met the message gives no figure. Published only on the owner's go.
+- The bundled fallback policy lists card and Affirm for on-platform claim
+  settlement (Klarna removed), matching the live `/api/public/v1/policy`
+  payload: Klarna is not offered for claim settlement. Rental checkout is
+  unchanged. Published only on the owner's go.
+
 ## [2.2.2] — not published
 
 ### Changed
