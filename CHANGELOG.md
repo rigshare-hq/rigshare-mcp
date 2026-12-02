@@ -11,6 +11,26 @@ their own; those entries say which published release first included them.
 
 ## [Unreleased]
 
+## [2.2.3] - unreleased
+
+Not published: publishing is a separate owner decision.
+
+### Fixed
+- `rigshare_cancel_booking`, `rigshare_start_session`, `rigshare_get_booking`,
+  `rigshare_get_session`, `rigshare_get_session_usage`, `rigshare_list_my_bookings`,
+  `rigshare_list_my_sessions` and `rigshare_save_draft_listing` now show the
+  server's machine `code` on a refusal (for example `payments_paused`,
+  `refund_slot_taken`, `node_offline`), as the other tools already
+  did, so an agent can tell a retry-later answer from a hard refusal.
+- `rigshare_cancel_booking` on `payments_paused` says the cancellation was not
+  made now and that the booking is settled and closed after RIGShare payments
+  resume, matching the tool description.
+- `rigshare_publish_listing` explains three refusals the publish endpoint
+  returns today: `AI_CONSENT_REQUIRED` (the owner has not allowed the AI photo
+  check, so no photo was sent), `owner_terms_required` (accept the updated owner
+  terms in the app) and `OWNERSHIP_NOT_ATTESTED` (retry with `ownership_ack`).
+  Any other code is still shown as is, with no invented hint.
+
 ### Changed
 - The `duration_type` description no longer promises a minimum figure on every
   `below_minimum_amount` refusal: when a minimum exists for that booking the

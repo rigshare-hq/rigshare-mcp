@@ -76,7 +76,7 @@ const RIGSHARE_V1_API =
 // the user at rigshare.app for API key setup.
 const RIGSHARE_API_KEY = process.env.RIGSHARE_API_KEY;
 // Keep in sync with package.json "version".
-const VERSION = "2.2.2";
+const VERSION = "2.2.3";
 const USER_AGENT = `rigshare-mcp/${VERSION}`;
 // Bounded per-request timeout — a stalled endpoint must never block a tool.
 const FETCH_TIMEOUT_MS = 10_000;
@@ -2000,7 +2000,7 @@ async function listMyBookings(args: Record<string, unknown>) {
     RIGSHARE_API_KEY,
     `${RIGSHARE_AGENT_API}/bookings?${params.toString()}`,
   );
-  if (res.error) return toolError(res.error);
+  if (res.error) return toolError(withErrorCode(res));
   const bookings = ((res.data as any)?.bookings || []) as any[];
   if (bookings.length === 0) {
     return toolData(
@@ -2049,7 +2049,7 @@ async function listMySessions(args: Record<string, unknown>) {
     RIGSHARE_API_KEY,
     `${RIGSHARE_AGENT_API}/sessions?${params.toString()}`,
   );
-  if (res.error) return toolError(res.error);
+  if (res.error) return toolError(withErrorCode(res));
   const sessions = ((res.data as any)?.sessions || []) as any[];
   if (sessions.length === 0) {
     return toolData("No remote sessions found.", { sessions: [] });
@@ -2557,7 +2557,7 @@ async function startSession(args: Record<string, unknown>) {
     method: "POST",
     body: JSON.stringify({ booking_id: args.booking_id }),
   });
-  if (res.error) return toolError(res.error);
+  if (res.error) return toolError(withErrorCode(res));
 
   const s = (res.data || {}) as any;
   const specs = [
@@ -2650,7 +2650,15 @@ async function cancelBooking(args: Record<string, unknown>) {
     `${RIGSHARE_AGENT_API}/bookings/${encodeURIComponent(args.booking_id as string)}/cancel`,
     { method: "POST", body: JSON.stringify(body) },
   );
-  if (res.error) return toolError(res.error);
+  if (res.error) {
+    // PAYMENTS PAUSE: a metered booking with usage to bill is not cancelled while
+    // RIGShare payments are paused (as the tool description says):
+    // it stays open and its usage is settled after the pause lifts.
+    const paused = (res.data as any)?.code === "payments_paused";
+    return toolError(
+      `${withErrorCode(res)}${paused ? " The cancellation was not made now: nothing is charged yet, and the booking is settled and closed after RIGShare payments resume, with no further call needed." : ""}`,
+    );
+  }
 
   // Flat payload (envelope unwrapped by fetchAuthJson): booking_id, status,
   // billing_mode, policy_rule, refund{...}, deposit{...}, settled?, billed_*.
@@ -2764,7 +2772,7 @@ async function getSessionUsage(args: Record<string, unknown>) {
     RIGSHARE_API_KEY,
     `${RIGSHARE_AGENT_API}/bookings/${encodeURIComponent(args.booking_id as string)}/meter`,
   );
-  if (res.error) return toolError(res.error);
+  if (res.error) return toolError(withErrorCode(res));
 
   // Flat payload: booking_id + the accrual (usedMinutes, usageCents,
   // serviceFeeCents, totalCents, budgetCents, rateHourlyCents, remainingMinutes,
@@ -2862,8 +2870,8 @@ async function saveDraftListing(args: Record<string, unknown>) {
     const sid = (res.data as any)?.draft_session_id;
     return toolError(
       draftId
-        ? `${res.error} (draft saved as ${draftId}${sid ? `, session ${sid}` : ""}). Fix the field and re-save with the same draft_session_id.`
-        : res.error,
+        ? `${withErrorCode(res)} (draft saved as ${draftId}${sid ? `, session ${sid}` : ""}). Fix the field and re-save with the same draft_session_id.`
+        : withErrorCode(res),
     );
   }
 
@@ -2905,7 +2913,7 @@ async function getBooking(args: Record<string, unknown>) {
     RIGSHARE_API_KEY,
     `${RIGSHARE_AGENT_API}/bookings/${encodeURIComponent(args.booking_id as string)}`,
   );
-  if (res.error) return toolError(res.error);
+  if (res.error) return toolError(withErrorCode(res));
   const d = (res.data || {}) as any;
   const money = d.money || {};
   const isMetered = d.billing_mode === "METERED";
@@ -2963,7 +2971,7 @@ async function getSession(args: Record<string, unknown>) {
     RIGSHARE_API_KEY,
     `${RIGSHARE_AGENT_API}/sessions/${encodeURIComponent(args.session_id as string)}`,
   );
-  if (res.error) return toolError(res.error);
+  if (res.error) return toolError(withErrorCode(res));
   const d = (res.data || {}) as any;
   const u = d.usage || {};
   const m = d.latest_metrics;
@@ -3037,6 +3045,12 @@ async function publishListing(args: Record<string, unknown>) {
                   ? "The owner must accept the RIGShare Rental Agreement in the RIGShare app, then retry the publish."
                 : code === "PHOTO_REVIEW_UNAVAILABLE"
                   ? "The photos could not be reviewed. This is usually a temporary outage: retry in a few minutes. If it keeps failing, the owner should replace the photos in the RIGShare app or contact support@rigshare.app."
+                : code === "AI_CONSENT_REQUIRED"
+                  ? "Publishing runs an AI photo check on the listing photos, and the owner has not given permission for it, so no photo was sent and the listing stays a draft. The owner can give that permission in the RIGShare app, then retry."
+                : code === "owner_terms_required"
+                  ? "The owner must accept the updated owner terms in the RIGShare app, then retry the publish."
+                : code === "OWNERSHIP_NOT_ATTESTED"
+                  ? "Confirm with the owner that they own or are authorized to rent this equipment and that it is in safe, working condition, then retry with ownership_ack: true."
                   : "";
     return toolError(`${res.error}${code ? ` [${code}]` : ""}${hint ? ` ${hint}` : ""}`);
   }
