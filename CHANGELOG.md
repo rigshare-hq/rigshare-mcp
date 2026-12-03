@@ -11,9 +11,20 @@ their own; those entries say which published release first included them.
 
 ## [Unreleased]
 
-## [2.2.3] - unreleased
+## [2.3.0] - 2026-12-03
 
-Not published: publishing is a separate owner decision.
+This release also includes the change listed under 2.2.2 below, which was not
+published on its own.
+
+### Added
+- `rigshare_quote_booking` returns `minimum_charge_cents` and `minimum_charge_usd`
+  for a pay per minute (METERED) listing, and `rigshare_create_booking` takes
+  `acknowledged_minimum_charge_cents`: the quoted minimum charge that was shown to
+  the renter. A pay per minute booking has a minimum charge once a session starts
+  (not if the owner's machine ends it), and RIGShare refuses a METERED booking
+  that does not send the figure (`meter_minimum_ack_required`), or sends a lower
+  one than the current figure (409 `meter_minimum_changed`). Earlier versions of
+  this package cannot create a pay per minute booking.
 
 ### Fixed
 - `rigshare_cancel_booking`, `rigshare_start_session`, `rigshare_get_booking`,
@@ -25,32 +36,48 @@ Not published: publishing is a separate owner decision.
 - `rigshare_cancel_booking` on `payments_paused` says the cancellation was not
   made now and that the booking is settled and closed after RIGShare payments
   resume, matching the tool description.
-- `rigshare_publish_listing` explains three refusals the publish endpoint
-  returns today: `AI_CONSENT_REQUIRED` (the owner has not allowed the AI photo
-  check, so no photo was sent), `owner_terms_required` (accept the updated owner
-  terms in the app) and `OWNERSHIP_NOT_ATTESTED` (retry with `ownership_ack`).
-  Any other code is still shown as is, with no invented hint.
+- `rigshare_publish_listing` explains three more refusal codes of the publish
+  endpoint. `owner_terms_required` is returned today (accept the updated owner
+  terms in the app). `AI_CONSENT_REQUIRED` (the owner has not allowed the AI
+  photo check, so no photo was sent) and `OWNERSHIP_NOT_ATTESTED` (retry with
+  `ownership_ack`) are defined by the server but not sent to API callers yet;
+  the hints are ready for when they are. Any other code is still shown as is,
+  with no invented hint.
 
 ### Changed
+- `rigshare_cancel_booking` says a cancellation fee, shown and accepted at
+  checkout, may be taken from the refund, and that the response reports
+  `cancellation_fee_cents`.
+- The `duration_type` description says `WEEKLY` and `MONTHLY` are billed per day
+  at the daily rate when the owner set no weekly or monthly rate, that a booking
+  shorter than the listing's minimum rental is refused with code
+  `below_minimum_rental`, and that a listing with a 3-day or 1-week minimum does
+  not offer the 4-hour block.
+- The bundled fallback policy lists the Enterprise plan's listing limit as 1,000
+  (it was unlimited), and the `TIER_LIMIT` hint for an owner on the top plan says
+  to delete a listing or contact support for a higher limit, since there is no
+  plan to upgrade to.
 - The `duration_type` description no longer promises a minimum figure on every
   `below_minimum_amount` refusal: when a minimum exists for that booking the
   message states it in dollars and the agent API adds it in cents, and when
-  none can be met the message gives no figure. Published only on the owner's go.
+  none can be met the message gives no figure.
 - The bundled fallback policy lists card and Affirm for on-platform claim
   settlement (Klarna removed), matching the live `/api/public/v1/policy`
-  payload: Klarna is not offered for claim settlement. Published only on the
-  owner's go.
+  payload: Klarna is not offered for claim settlement.
 - The owner pitch names Affirm only for buy now, pay later at checkout (Klarna
   removed): Klarna is ineligible on RIGShare's Stripe account and is not offered
-  at rental checkout either. Published only on the owner's go.
+  at rental checkout either.
 
 ## [2.2.2] — not published
+
+Never published on its own; this change first ships in 2.3.0.
 
 ### Changed
 - Zip is no longer listed as a payment method. The bundled fallback policy lists
   card, Klarna and Affirm for on-platform claim settlement, and the owner pitch
   names Klarna and Affirm only, matching the live `/api/public/v1/policy`
-  payload (Zip is off at launch; Afterpay is never offered).
+  payload (Zip is off at launch; Afterpay is never offered). Klarna was removed
+  as well before publishing; see 2.3.0.
 
 ## [2.2.1] — 2026-10-26
 
