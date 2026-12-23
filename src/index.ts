@@ -76,7 +76,7 @@ const RIGSHARE_V1_API =
 // the user at rigshare.app for API key setup.
 const RIGSHARE_API_KEY = process.env.RIGSHARE_API_KEY;
 // Keep in sync with package.json "version".
-const VERSION = "2.3.0";
+const VERSION = "2.4.0";
 const USER_AGENT = `rigshare-mcp/${VERSION}`;
 // Bounded per-request timeout — a stalled endpoint must never block a tool.
 const FETCH_TIMEOUT_MS = 10_000;
@@ -130,6 +130,8 @@ const BUNDLED_POLICY = {
   // `true` here to make the copy read better; a 3% promise against a 7%
   // checkout would be wrong.
   student_rate_active: null as boolean | null,
+  // Which equipment the student figures are for. Known only from the live payload, like the switch above.
+  student_rate_applies_to: null as string | null,
   subscription_prices: {
     pro: { monthly_cents: 4999, yearly_cents: 49900 },
     enterprise: { monthly_cents: 14999, yearly_cents: 149900 },
@@ -140,8 +142,7 @@ const BUNDLED_POLICY = {
   listing_caps: { free: 5, pro: 15, enterprise: 1000, student: null as number | null },
   // RIGShare holds NO deposit on any new booking. Mirrors the live /policy
   // payload's security_deposit block. `rate`/`min_cents` are kept as keys (0)
-  // for older consumers; `tiers` are dormant — no tier is applied to any
-  // booking.
+  // for older consumers.
   security_deposit: {
     held: false,
     rate: 0,
@@ -155,12 +156,6 @@ const BUNDLED_POLICY = {
     max_cents: 100_000,
     min_display_cents: 2_500,
     requires_replacement_value: true,
-    default_tier: "STANDARD_15",
-    tiers: [
-      { id: "NONE", label: "None", rate: 0, dormant: true },
-      { id: "STANDARD_15", label: "Standard", rate: 0, dormant: true },
-      { id: "HIGHER_25", label: "Higher", rate: 0, dormant: true },
-    ],
     note:
       "RIGShare is a facilitator and holds no deposit funds. An owner may state a deposit figure that is " +
       "displayed on the listing and bounded at 10% of the item's replacement value (floor $25, cap $1,000). " +
@@ -180,16 +175,16 @@ const BUNDLED_POLICY = {
     owner_review_deadline_hours: 168,
     renter_response_window_hours: 72,
     renter_response_window_note:
-      "An explicit accept is the ONLY trigger for collection. On silence RIGShare charges nothing and routes the claim to direct_resolution. An AI plausibility check still runs. Its result is recorded for RIGShare's own review and is an input to the renter booking gate (see renter_booking_gate); it is not shared with the owner or the renter, and it never authorizes a charge.",
-    environmental_grime_excluded: true,
-    collection: { max_attempts: 1, window_days: 0, requires_explicit_renter_acceptance: true },
+      "RIGShare charges a renter for damage only when the renter expressly accepts the claim. On silence RIGShare charges nothing, and the owner and renter resolve the claim directly.",
+    collection: { requires_explicit_renter_acceptance: true },
     direct_resolution: {
       description:
-        "If the renter does not respond within the response window, or the approved amount cannot be collected (for example the renter's accepted charge is declined), RIGShare shares contact info and the evidence between owner and renter, opens a message thread, and stops charging. A claim the renter disputes is reviewed first and reaches this step only if the review does not end in the renter's favor or no decision is made in time. A silent claim goes this way whatever the AI plausibility check concluded, because only an explicit renter acceptance is ever charged. RIGShare facilitates the transaction and does not adjudicate the claim.",
-      // `null` = unknown. The live endpoint reports false while payments are paused;
+        "If the renter does not respond within the response window, or the approved amount cannot be collected (for example the renter's accepted charge is declined), RIGShare shares contact details and the evidence between owner and renter and stops charging. A claim the renter disputes is reviewed first. Only an explicit renter acceptance is ever charged. RIGShare facilitates the transaction and does not adjudicate the claim.",
+      // `null` = unknown. The live endpoint answers per division (false while that division's payments are paused);
       // this fallback cannot know, so it must not promise settlement. See
       // student_rate_active above for the same rule.
       on_platform_settlement_available: null as boolean | null,
+      on_platform_settlement_available_by_division: { construction: null as boolean | null, tech: null as boolean | null },
     },
     renter_booking_gate: {
       // The DEFAULTS of the gate's two limits. The live endpoint publishes the values the
@@ -198,11 +193,13 @@ const BUNDLED_POLICY = {
       block_outstanding_usd: 2_500,
       block_claim_count: 3,
       note:
-        "Only claims in direct resolution count. A claim counts if the renter responded to it (accepted or disputed) or the AI plausibility check cleared it. A claim the renter never responded to and that the check did not clear does not count at all, toward either limit. Toward the claim-count limit, every counted claim counts, whatever its amount. Toward the dollar limit, a counted claim adds its outstanding amount (the approved amount minus anything already collected) in full when the renter accepted it, the AI plausibility check cleared it, or a dispute ruling took effect on it. Any other counted claim, such as one the renter disputed that nothing verified, adds at most the deposit figure shown on the listing when the booking was made (or, on an older booking, the security deposit recorded on it). On a current booking that is zero when the listing showed no deposit figure or showed that none is required.",
+        "A renter with large or repeated unresolved damage claims may be unable to make new bookings. The two limits are the figures in this block; the Terms of Service set out which claims count toward them.",
     },
   },
   claim_settlement: {
-    available: null as boolean | null, // unknown here: the live /policy value is authoritative (false while payments are paused)
+    // Unknown here: the live /policy values are authoritative. `available` there is true only while both divisions' payments run.
+    available: null as boolean | null,
+    by_division: { construction: { available: null as boolean | null }, tech: { available: null as boolean | null } },
     optional: true,
     methods: ["card", "affirm"],
     partial_payments_allowed: true,
@@ -225,7 +222,6 @@ const BUNDLED_POLICY = {
     },
   },
 } as const;
-type PolicyDepositTierEntry = { id: string; label: string; rate: number; dormant?: boolean };
 type NormalizedPolicy = {
   version: string;
   commission: { free: number; pro: number; enterprise: number; student: number };
@@ -235,13 +231,15 @@ type NormalizedPolicy = {
    *  unknown (the bundled fallback, or a /policy payload predating the field).
    *  Renderers must only make the student claim on `true`. */
   student_rate_active: boolean | null;
+  /** "robotics_ai_equipment" = only there; null = the payload does not say. */
+  student_rate_applies_to: string | null;
   subscription_prices: {
     pro: { monthly_cents: number; yearly_cents: number };
     enterprise: { monthly_cents: number; yearly_cents: number };
   };
   listing_caps: { free: number; pro: number; enterprise: number; student: number | null };
-  // `owner_selectable` + `tiers` are optional so an older live payload that
-  // predates them still normalizes cleanly and falls back to `rate`. The
+  // `owner_selectable` is optional so an older live payload that predates it
+  // still normalizes cleanly and falls back to `rate`. The
   // held/model/display-bound/note keys are optional for the same reason; the
   // bundled fallback always supplies them.
   security_deposit: {
@@ -250,7 +248,6 @@ type NormalizedPolicy = {
     min_usd: number;
     metered: boolean;
     owner_selectable?: boolean;
-    tiers?: PolicyDepositTierEntry[];
     held?: boolean;
     model?: string;
     display_field?: string;
@@ -258,7 +255,6 @@ type NormalizedPolicy = {
     max_cents?: number;
     min_display_cents?: number;
     requires_replacement_value?: boolean;
-    default_tier?: string;
     note?: string;
   };
 };
@@ -300,8 +296,10 @@ function registerRigTool(
       inputSchema: config.inputSchema,
       // Only present on the read tools that return conforming
       // structuredContent. Declaring an outputSchema makes the SDK REQUIRE
-      // structuredContent on every non-error return path.
-      ...(config.outputSchema ? { outputSchema: config.outputSchema } : {}),
+      // structuredContent on every non-error return path. passthrough(): the
+      // advertised JSON Schema has to allow the fields the server sends beyond
+      // the declared ones, or a client that checks the answer rejects it.
+      ...(config.outputSchema ? { outputSchema: z.object(config.outputSchema).passthrough() } : {}),
       annotations: config.annotations,
     },
     (async (args: Record<string, unknown>) => {
@@ -322,9 +320,8 @@ function registerRigTool(
 
 // ─── structuredContent output schemas ───────────────────────────────
 // Permissive by design: every field is optional/nullish so the parsed upstream
-// JSON (returned verbatim as structuredContent) always conforms. The SDK
-// validates structuredContent with z.object(shape), which IGNORES unknown keys
-// — so extra upstream fields pass through to the client untouched; declaring the
+// JSON (returned verbatim as structuredContent) always conforms, and fields that
+// are not declared here pass through (see registerRigTool); declaring the
 // salient fields just gives agents a documented shape to parse. Only READ tools
 // get these (write tools are left text-only to avoid a declared/returned
 // mismatch, which the SDK throws on).
@@ -449,7 +446,8 @@ const BOOKING_PARAM_DOCS = {
     "METERED listings only, and required for them: the minimum_charge_cents from rigshare_quote_booking that you showed the renter (0 when the quote returned null). Refused with code meter_minimum_ack_required when missing, and with 409 meter_minimum_changed when RIGShare's figure is higher; nothing is booked or charged then.",
   coverage_path:
     "Required for physical (non-remote) equipment. WAIVER = the renter accepts RIGShare's Liability Acknowledgment Waiver (only with the renter's explicit, informed consent); BYOCOI = the renter will provide their own certificate of insurance.",
-  waiver_version: "Version of the waiver the renter accepted. Omit to use the current version.",
+  waiver_version:
+    "Version of the waiver the renter accepted. Omit to use the version in force. An older one is refused with 409 waiver_version_changed, which names the version in force.",
   qualification_answers:
     "Answers to the renter-qualification questionnaire, required only when the listing requires renter qualification. The questionnaire is not available through this API, so if a booking is refused for qualification the renter must book that listing on the web; retrying here will not get past it.",
   qualification_version: "Version of the questionnaire the answers were given against; must match the current version.",
@@ -543,8 +541,8 @@ registerRigTool(
         .string()
         .optional()
         .describe("Case-insensitive substring match on the listing title only (not the description, make/model or location)."),
-      min_price_daily_usd: z.number().optional().describe("Lower bound on the listing's daily rate, in USD."),
-      max_price_daily_usd: z.number().optional().describe("Upper bound on the listing's daily rate, in USD."),
+      min_price_daily_usd: z.number().optional().describe("Lower bound on the listing's daily price, in USD, renter service fee included."),
+      max_price_daily_usd: z.number().optional().describe("Upper bound on the listing's daily price, in USD, renter service fee included."),
       city: z.string().optional().describe("Exact city name, case-insensitive. There is no radius search."),
       state: z.string().optional().describe("Two-letter US state code, e.g. TX (exact match)."),
       sort: z
@@ -674,11 +672,12 @@ registerRigTool(
       "EXACT cost a rigshare_create_booking would charge, but creates nothing and",
       "charges nothing. Call this FIRST, before rigshare_create_booking, to show",
       "the renter the full breakdown and get their consent before any money",
-      "moves. A quote does not guarantee a booking: while RIGShare's payments",
-      "are paused, rigshare_create_booking refuses every request and books",
-      "nothing, and the quote itself does not show whether payments are paused.",
+      "moves. A quote does not guarantee a booking: RIGShare can pause payments",
+      "for one division (Construction or Robotics & AI) or for both, and while",
+      "they are paused for the listing's division rigshare_create_booking refuses",
+      "the request and books nothing. The quote does not show whether they are paused.",
       "The quote shows: rental subtotal, renter service fee (7%, or RIGShare's reduced",
-      "verified-student rate where that rate is in effect, always resolved",
+      "verified-student rate where that rate is in effect for the equipment, always resolved",
       "server-side, never quoted from here), delivery, coverage/egress, and the",
       "grand total, all in cents",
       "plus formatted USD. NO security deposit is held, authorized, or charged on",
@@ -732,9 +731,11 @@ registerRigTool(
     title: "Create booking",
     description: [
       "REQUIRES API KEY (bookings:write scope). Creates a new RIGShare booking",
-      "for the authenticated user. While RIGShare payments are paused, new",
-      "bookings are refused and nothing is booked or charged: tell the person",
-      "and do not retry. Call rigshare_quote_booking FIRST to preview",
+      "for the authenticated user. While payments are paused for the listing's division",
+      "(Construction or Robotics & AI; one can be paused while the other runs),",
+      "new bookings there are refused with code payments_paused and nothing is",
+      "booked or charged: tell the person and do not retry. Call",
+      "rigshare_quote_booking FIRST to preview",
       "the exact cost (dry-run, nothing charged) and confirm it with the renter",
       "before committing money here. Server computes all prices from the",
       "equipment's canonical rates, so client-side price hints are ignored.",
@@ -742,7 +743,7 @@ registerRigTool(
       "per-booking and rolling 24 hour spend limits (both optional; a new key",
       "has neither, and there is no monthly cap). Both are checked before sales",
       "tax, so the charge can end up above them. The 24 hour total counts every",
-      "booking and session extension this key requested in the last 24 hours,",
+      "booking this key requested in the last 24 hours,",
       "including ones later declined, cancelled or expired. For a METERED",
       "booking the full budget_usd counts. A refusal carries a code:",
       "spend_limit_per_booking or spend_limit_24h (403), request_in_progress",
@@ -751,8 +752,9 @@ registerRigTool(
       "could not be read and nothing was booked).",
       "METERED listings (billing.mode === 'METERED' on the equipment, Tech",
       "remote-access only): bill per minute instead of upfront, and you MUST pass",
-      "budget_usd (the maximum authorized session spend; only actual usage is",
-      "charged, no deposit). PHYSICAL (non-remote) equipment: coverage_path is",
+      "budget_usd (the maximum authorized session spend; the minutes used are",
+      "charged, with the quote's minimum charge once a session starts, and no",
+      "deposit). PHYSICAL (non-remote) equipment: coverage_path is",
       "REQUIRED ('WAIVER' needs the renter's explicit, informed consent to",
       "RIGShare's Liability Acknowledgment Waiver, under which they accept",
       "personal responsibility for damage. Never accept it on their behalf",
@@ -772,12 +774,12 @@ registerRigTool(
       "Returns confirmation code + booking ID + payment status + a next_action",
       "(who acts next and the exact URL). A request matched as a duplicate (see",
       "idempotency_key) returns the existing booking, or a 409 when its key differs. An agent",
-      "NEVER enters a card. Auto-pay is off on a new API key. With auto-pay",
-      "enabled on the key and a saved card, an instant-book listing is paid",
-      "when the booking is created (a METERED budget is authorized as a card",
-      "hold, not charged). Otherwise the renter pays at the booking URL: right",
-      "away for an instant-book listing, and after the owner approves for a",
-      "request-to-book listing, where auto-pay never applies. Poll",
+      "NEVER enters a card, and RIGShare charges no saved card for a booking",
+      "made here, whatever the key's auto-pay setting: the renter reads the",
+      "payment terms and pays at the booking URL, right away for an",
+      "instant-book listing (a METERED budget is authorized there as a card",
+      "hold, not charged) and after the owner approves for a request-to-book",
+      "listing. Poll",
       "rigshare_get_booking afterwards.",
     ].join(" "),
     inputSchema: {
@@ -1048,10 +1050,11 @@ registerRigTool(
     description: [
       "REQUIRES API KEY (sessions:write scope). Ends a METERED (per-minute)",
       "Robotics & AI booking that is CONFIRMED or IN_PROGRESS: the server",
-      "stops the per-minute billing clock, settles the charge for EXACT usage,",
+      "stops the per-minute billing clock, settles the charge for EXACT usage",
+      "(or the quote's minimum charge, where that applies and is higher),",
       "releases the unused portion of the authorized budget, and marks the",
       "booking COMPLETED, so no further session can be started on it. While",
-      "RIGShare payments are paused and any usage is billable, the sessions end",
+      "payments for Robotics & AI are paused and any usage is billable, the sessions end",
       "but the charge waits: you get 409 payments_paused, the booking is not yet",
       "COMPLETED, and billing is settled after the pause lifts (a session with",
       "nothing to bill still settles at $0). Callable",
@@ -1108,9 +1111,9 @@ registerRigTool(
       "not final. For",
       "a METERED session prefer rigshare_end_session (settles exact usage);",
       "cancelling a metered booking with usage settles like an early end. While",
-      "RIGShare payments are paused and any usage is billable, that cancel is",
+      "payments for Robotics & AI are paused and any usage is billable, that cancel is",
       "refused instead: the sessions end, nothing is charged yet, and the booking",
-      "closes once payments resume (a booking with nothing to bill is not refused: it settles",
+      "closes once they resume (a booking with nothing to bill is not refused: it settles",
       "at $0, or is cancelled with its hold released if no session was started).",
     ].join(" "),
     inputSchema: {
@@ -1131,30 +1134,17 @@ registerRigTool(
   {
     title: "Extend session budget",
     description: [
-      "REQUIRES API KEY (sessions:write scope). MONEY PATH: raises the authorized",
-      "per-minute budget on a running METERED (per-minute) Robotics & AI session,",
-      "so a renter whose budget is about to exhaust can keep going. The server",
-      "places an additional authorization hold on the renter's saved card and",
-      "raises the budget (while RIGShare payments are paused it places no hold",
-      "and answers 400 payments_paused), computing the amount from the booking's per-minute",
-      "rate. The client never sets the charge. Only the booking's RENTER can",
-      "extend. Refused (HTTP 403) before any hold is placed when auto-pay is not",
-      "enabled on the API key (it is off on a new key; the renter can then extend",
-      "from the booking page) or when the extension amount alone is above the",
-      "key's per-booking limit, or would take the key past its rolling 24 hour",
-      "spend limit (codes",
-      "spend_limit_per_booking and spend_limit_24h; the 24 hour total counts",
-      "requests that were later declined, cancelled or expired). If the limits",
-      "cannot be read it answers 503 limits_unavailable and places no hold;",
-      "refused (401) when the key is",
-      "invalid, revoked or expired. Choose one of the fixed extension",
-      "lengths: 15, 30, or 60 minutes. Only actual usage is ever charged; call",
-      "rigshare_end_session when done to settle exact usage and release the unused",
-      "budget. Pairs with rigshare_get_session_usage (check remaining budget",
-      "first). Returns the added hold and the new total authorized budget. If the",
-      "new total cannot be read back it is reported as unknown; the hold was",
-      "still placed, so check rigshare_get_session_usage instead of extending",
-      "again.",
+      "REQUIRES API KEY (sessions:write scope). NOT AVAILABLE THROUGH THIS TOOL",
+      "TODAY: RIGShare answers every call with HTTP 403 and code",
+      "agent_extend_needs_renter_authorization, places no hold and leaves the",
+      "budget unchanged, because a further hold on the renter's card needs the",
+      "renter's own authorization. When a running METERED (per-minute) Robotics",
+      "& AI session is about to use up its budget, tell the renter to extend it",
+      "on the booking page, https://www.rigshare.app/robotics-ai/booking/{booking_id},",
+      "and do not call this tool to try. Only the booking's renter can extend. Use",
+      "rigshare_get_session_usage to see the remaining budget, and",
+      "rigshare_end_session when the renter is done, which settles exact usage",
+      "and releases the unused budget.",
     ].join(" "),
     inputSchema: {
       booking_id: z.string().uuid().describe("The METERED booking whose running session to extend."),
@@ -1175,9 +1165,9 @@ registerRigTool(
       "REQUIRES API KEY (sessions:read scope). Live budget snapshot for a METERED",
       "(per-minute) Robotics & AI booking: authorized budget vs. what's been used,",
       "accrued cost so far, a low-budget warning, and the available extension",
-      "options. Read-only: moves no money. Call this before a session runs out to",
-      "decide whether to rigshare_extend_session. Visible to the booking's renter",
-      "or the equipment owner.",
+      "options. Read-only: moves no money. Call this before a session runs out, so",
+      "you can tell the renter in time: the renter extends it on the booking page.",
+      "Visible to the booking's renter or the equipment owner.",
     ].join(" "),
     inputSchema: {
       booking_id: z.string().uuid().describe("The METERED booking to report on."),
@@ -1287,8 +1277,7 @@ registerRigTool(
       "request-to-book listing the flow is owner approves → renter pays at the",
       "URL (an agent never enters a card) → booking CONFIRMED → (Tech) start",
       "the remote session. An instant-book listing skips the approval: the",
-      "renter pays at the URL right away, unless auto-pay already paid at",
-      "creation.",
+      "renter pays at the URL right away.",
     ].join(" "),
     inputSchema: {
       booking_id: z.string().uuid().describe("Booking UUID (the booking_id returned by rigshare_create_booking)."),
@@ -1427,7 +1416,7 @@ server.registerResource(
       },
       owner_onboarding_steps:
         raw?.owner_onboarding_steps ??
-        "Draft-first: sign up → start your listing (no verification needed to draft) → at Publish, complete one-time identity + Stripe Connect setup (payout setup cannot be started or continued while RIGShare payments are paused) → go live. See the rigshare_get_owner_onboarding tool for the full guide.",
+        "Draft-first: sign up → start your listing (no verification needed to draft) → at Publish, complete one-time identity + Stripe Connect setup (payout setup cannot be started or continued while payments are paused for both divisions) → go live. See the rigshare_get_owner_onboarding tool for the full guide.",
       signup: {
         construction: "https://www.rigshare.app/signup?redirect=%2Flist-equipment",
         robotics_ai: "https://tech.rigshare.app/login?mode=signup&redirect=%2Flist",
@@ -1568,7 +1557,7 @@ server.registerPrompt(
               "1. Call rigshare_search_equipment (division: \"robotics-ai\", plus compute_architecture / max_price_daily_usd / city / remote_only filters as relevant) to find matching instances.",
               "2. Call rigshare_get_equipment on the best candidate for full specs, remote-access type, and whether it is METERED (per-minute) billing.",
               "3. Call rigshare_quote_booking to show me the EXACT cost (dry run, nothing is charged) and confirm it with me before booking.",
-              "4. Only after I confirm, call rigshare_create_booking. If RIGShare says booking is paused because payments are paused, tell me nothing was booked or charged and stop. For METERED listings pass budget_usd (my authorized session spend). Then rigshare_start_session to begin, and rigshare_get_session_usage / rigshare_extend_session / rigshare_end_session to track, extend, and settle.",
+              "4. Only after I confirm, call rigshare_create_booking. If RIGShare says payments are paused, tell me nothing was booked or charged and stop. For METERED listings pass budget_usd (the most I want to spend on the session) and acknowledged_minimum_charge_cents (the minimum charge from the quote, once you have shown it to me). I pay, or authorize the budget, on the booking page it returns. Then rigshare_start_session to begin, rigshare_get_session_usage to track, and rigshare_end_session to settle. If the budget runs low, tell me: I extend it on the booking page.",
             ].join("\n"),
           },
         },
@@ -1604,7 +1593,7 @@ server.registerPrompt(
               "Please:",
               `1. Call rigshare_get_owner_onboarding (equipment_type: "${et}") for the current pitch, commission tiers, and the right signup URL.`,
               "2. If I have a RIGShare API key, call rigshare_save_draft_listing to capture the listing as a draft (no verification needed to draft). Collect title, description, rates, location, replacement value, and (for remote-access gear) remote-access config from me first. Photos can't be sent with a draft; I add at least one camera photo in the RIGShare app.",
-              "3. When I'm ready to go live, call rigshare_publish_listing with the draft_id. Identity verification + Stripe Connect payout setup are required once at publish (the tool's error tells me where if they aren't done; while RIGShare payments are paused payout setup cannot be started or continued). If my verification and payout setup are already done and I have photo URLs, rigshare_create_listing publishes in one step instead of the draft flow.",
+              "3. When I'm ready to go live, call rigshare_publish_listing with the draft_id. Identity verification + Stripe Connect payout setup are required once at publish (the tool's error tells me where if they aren't done; while payments are paused for both divisions payout setup cannot be started or continued). If my verification and payout setup are already done and I have photo URLs, rigshare_create_listing publishes in one step instead of the draft flow.",
             ].join("\n"),
           },
         },
@@ -1632,7 +1621,7 @@ server.registerPrompt(
             "Please:",
             "1. Call rigshare_list_my_bookings to list my bookings (equipment, dates, status, totals).",
             "2. Call rigshare_list_my_sessions to list my active and past remote sessions.",
-            "3. For any METERED booking with a live session, call rigshare_get_session_usage to show remaining budget, and suggest rigshare_extend_session if it's running low.",
+            "3. For any METERED booking with a live session, call rigshare_get_session_usage to show remaining budget, and if it's running low tell me to extend it on the booking page.",
           ].join("\n"),
         },
       },
@@ -1667,6 +1656,10 @@ async function searchEquipment(args: Record<string, unknown>) {
   if (typeof args.max_price_daily_usd === "number") {
     params.set("max_price_cents", String(Math.round(args.max_price_daily_usd * 100)));
   }
+  // The bounds are the price shown to the renter, service fee included.
+  if (params.has("min_price_cents") || params.has("max_price_cents")) {
+    params.set("price_basis", "incl_service_fee");
+  }
 
   const url = `${RIGSHARE_API}/equipment?${params.toString()}`;
   const res = await fetchJson(url);
@@ -1696,15 +1689,7 @@ async function searchEquipment(args: Record<string, unknown>) {
   // how many come back (page 2 starts after the full `limit`, so hiding rows
   // here would make them unreachable).
   const lines = listings.map((l, i) => {
-    const rateStr = [
-      l.rates_usd?.hourly ? `$${l.rates_usd.hourly}/hr` : null,
-      l.rates_usd?.four_hour ? `$${l.rates_usd.four_hour}/4hr` : null,
-      l.rates_usd?.daily ? `$${l.rates_usd.daily}/day` : null,
-      l.rates_usd?.weekly ? `$${l.rates_usd.weekly}/wk` : null,
-      l.rates_usd?.monthly ? `$${l.rates_usd.monthly}/mo` : null,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    const rateStr = renterPrices(l);
     const location = l.remote_access?.enabled
       ? `remote (${l.remote_access.access_type})`
       : `${l.location?.city || ""}, ${l.location?.state || ""}`.replace(
@@ -1744,17 +1729,13 @@ async function getEquipment(args: Record<string, unknown>) {
   const l = res.data?.data;
   if (!l) return toolError("Empty response from RIGShare API");
 
-  const rates = Object.entries(l.rates_usd || {})
-    .filter(([, v]) => v !== null && v !== undefined)
-    .map(([k, v]) => `${k.replace(/_/g, " ")}: $${v}`)
-    .join(", ");
   const remote = l.remote_access?.enabled
     ? `Remote access: ${l.remote_access.access_type}${l.remote_access.region ? ` (${l.remote_access.region})` : ""}${l.remote_access.requires_mfa ? " · requires MFA" : ""}${l.remote_access.specs ? `\nSpecs: ${l.remote_access.specs}` : ""}`
     : `In-person pickup · ${l.location?.city || ""}, ${l.location?.state || ""}`;
 
   const billing =
     l.billing?.mode === "METERED"
-      ? `Billing: METERED, billed per minute of session time at $${l.billing.metered_rate_usd_per_hour ?? "?"}/hr. Booking authorizes a budget (pass budget_usd to rigshare_create_booking); only actual usage is charged, no deposit.`
+      ? `Billing: METERED, billed per minute of session time at ${hourlyPrice(l.prices_incl_service_fee?.metered_hourly_usd, l.billing.metered_rate_usd_per_hour)}. Booking authorizes a budget (pass budget_usd to rigshare_create_booking); the minutes used are charged, with a minimum charge once a session starts (rigshare_quote_booking shows it), and no deposit.`
       : null;
 
   const description = [
@@ -1762,7 +1743,7 @@ async function getEquipment(args: Record<string, unknown>) {
     `Division: ${l.division} · Category: ${l.category}`,
     [l.make, l.model, l.year].filter(Boolean).join(" "),
     `Condition: ${l.condition || "unspecified"}`,
-    `Rates: ${rates || "contact owner"}`,
+    `Prices: ${renterPrices(l) || "contact owner"}`,
     billing,
     remote,
     `Owner: ${l.owner?.display_name || "unknown"}${l.owner?.verified ? " (ID verified)" : ""}`,
@@ -1914,16 +1895,16 @@ async function getOwnerOnboarding(args: Record<string, unknown>) {
     looksRoboticsAi
       ? "2. Start your listing right away at **https://tech.rigshare.app/list**. No verification is needed to DRAFT: add your title, rates, photos, and specs. For remote-access-eligible gear (AI compute, AI infrastructure, IoT sensors), set up remote access by connecting your machine with the RIGShare tunnel (renters then reach it only through RIGShare) or by entering your own HTTPS endpoint, plus an optional API key, which RIGShare stores encrypted. API sessions are relayed through RIGShare's session proxy, with request checks and rate limits, unless you allow direct connections."
       : "2. Start your listing right away at **https://www.rigshare.app/list-equipment**. No verification is needed to DRAFT: add your title, 4-hour/daily/weekly/monthly rates, photos (front, rear, both sides and controls; at least one is required to publish), and specs. Set availability and delivery radius.",
-    "3. When you hit **Publish**, RIGShare walks you through the one-time setup just-in-time: identity verification (Stripe Identity: a government photo ID and a selfie) and Stripe Connect payout onboarding. You only do this once. While RIGShare payments are paused, payout onboarding cannot be started or continued, so an owner who has not finished it yet can save drafts but normally cannot publish until payments resume (setup that Stripe is already reviewing can still complete during the pause).",
-    "4. Publish: your listing goes live and renters can find it. While RIGShare payments are on, renters can book it (or, on a request-to-book listing, send you a request to approve) and you get a notification on each booking; while payments are paused, booking requests are refused until they resume.",
+    "3. When you hit **Publish**, RIGShare walks you through the one-time setup just-in-time: identity verification (Stripe Identity: a government photo ID and a selfie) and Stripe Connect payout onboarding. You only do this once. While payments are paused for both divisions (Construction and Robotics & AI), payout onboarding cannot be started or continued, so an owner who has not finished it yet can save drafts but normally cannot publish until payments resume (setup that Stripe is already reviewing can still complete during the pause).",
+    "4. Publish: your listing goes live and renters can find it. Renters can then book it (or, on a request-to-book listing, send you a request to approve) and you get a notification on each booking. RIGShare can pause payments for one division or for both; while they are paused for your listing's division, booking requests are refused until they resume.",
     "",
-    "**Listing directly from this chat:** with a RIGShare API key that has the `equipment:write` scope (create one at https://www.rigshare.app/enterprise; API keys need a Pro or Enterprise plan; while RIGShare payments are paused a new plan cannot be bought), the agent can either save your listing as a draft with `rigshare_save_draft_listing` (no verification needed; you add a camera photo in the RIGShare app, then the agent publishes it with `rigshare_publish_listing`), or publish in one step with `rigshare_create_listing`, with title, rates, photos (https URLs), and remote-access config for tech hardware. The one-step path has **no draft: it publishes immediately**, so your identity verification and Stripe Connect payout setup must already be done once on the web (the tool's error tells you where if not).",
+    "**Listing directly from this chat:** with a RIGShare API key that has the `equipment:write` scope (create one at https://www.rigshare.app/enterprise; API keys need a Pro or Enterprise plan; while payments are paused for both divisions a new plan cannot be bought), the agent can either save your listing as a draft with `rigshare_save_draft_listing` (no verification needed; you add a camera photo in the RIGShare app, then the agent publishes it with `rigshare_publish_listing`), or publish in one step with `rigshare_create_listing`, with title, rates, photos (https URLs), and remote-access config for tech hardware. The one-step path has **no draft: it publishes immediately**, so your identity verification and Stripe Connect payout setup must already be done once on the web (the tool's error tells you where if not).",
     "",
     "## Ongoing",
     "",
     "- Manage bookings + approvals at https://www.rigshare.app/dashboard",
     "- Messages with renters in-app (never on personal phones)",
-    "- Payouts via Stripe Connect: your share is released to your Stripe account 48 hours after each rental is complete, once RIGShare payments are running (releases wait while payments are paused); the bank deposit then follows Stripe's payout schedule",
+    "- Payouts via Stripe Connect: your share is released to your Stripe account 48 hours after each rental is complete (releases wait while payments are paused for the rental's division); the bank deposit then follows Stripe's payout schedule",
     "- If damage is reported on return, the owner reviews it and may approve a charge. RIGShare charges the renter ONLY if the renter expressly accepts it, and never above the deposit figure displayed on the listing. RIGShare holds no deposit funds; renter silence never results in a charge, and the renter remains fully liable to the owner for actual damage.",
     "",
     "## Questions",
@@ -1942,7 +1923,7 @@ async function getOwnerOnboarding(args: Record<string, unknown>) {
 // ─── AUTHENTICATED TOOLS (require RIGSHARE_API_KEY) ─────────────────
 
 const API_KEY_ERROR_MSG =
-  "This operation requires a RIGShare API key. Set RIGSHARE_API_KEY in your MCP client's env config. Get a key at https://www.rigshare.app/enterprise (API keys need a Pro or Enterprise plan; while RIGShare payments are paused a new plan cannot be bought) or contact support@rigshare.app.";
+  "This operation requires a RIGShare API key. Set RIGSHARE_API_KEY in your MCP client's env config. Get a key at https://www.rigshare.app/enterprise (API keys need a Pro or Enterprise plan; while payments are paused for both divisions a new plan cannot be bought) or contact support@rigshare.app.";
 
 async function fetchAuthJson(
   apiKey: string,
@@ -2119,7 +2100,7 @@ async function quoteBooking(args: Record<string, unknown>) {
       [
         `Booking quote (METERED, billed per minute):`,
         ``,
-        `Rate: ${d.rate_hourly_usd || dollars(d.rate_hourly_cents)}/hr`,
+        `Rate: ${hourlyPrice(d.rate_hourly_incl_service_fee_usd, d.rate_hourly_usd || (d.rate_hourly_cents ?? 0) / 100)}`,
         `Minimum session budget: ${d.min_budget_usd || dollars(d.min_budget_cents)}`,
         typeof d.minimum_charge_cents === "number"
           ? `Minimum charge: ${d.minimum_charge_usd || dollars(d.minimum_charge_cents)} before tax once you connect and your session starts (not if the owner's machine ends it). Echo minimum_charge_cents as acknowledged_minimum_charge_cents when booking.`
@@ -2198,7 +2179,17 @@ async function createBooking(args: Record<string, unknown>) {
     method: "POST",
     body: JSON.stringify(body),
   });
-  if (res.error) return toolError(withErrorCode(res));
+  if (res.error) {
+    // An older waiver than the one in force: the answer names that one, and only
+    // the renter can accept it.
+    const refusal = (res.data || {}) as any;
+    const inForce = typeof refusal.waiver_version === "string" && refusal.waiver_version ? refusal.waiver_version : null;
+    const waiverHint =
+      refusal.code === "waiver_version_changed"
+        ? ` Nothing was booked or charged. Show the renter the waiver now in force${inForce ? ` (version ${inForce})` : ""} at https://www.rigshare.app/liability-waiver and book again${inForce ? ` with waiver_version "${inForce}"` : ""} only if they accept it.`
+        : "";
+    return toolError(`${withErrorCode(res)}${waiverHint}`);
+  }
 
   // Response payload is FLAT (success envelope already unwrapped by
   // fetchAuthJson): booking_id, confirmation_code, status, total_amount,
@@ -2212,7 +2203,7 @@ async function createBooking(args: Record<string, unknown>) {
 
   const moneyLines = isMetered
     ? [
-        `Billing: METERED (per minute), budget authorized: $${((d.meter_budget_cents || d.total_amount || 0) / 100).toFixed(2)}`,
+        `Billing: METERED (per minute), session budget: $${((d.meter_budget_cents || d.total_amount || 0) / 100).toFixed(2)}`,
         `You are charged for the minutes used, with the quote's minimum charge once a session starts; no deposit is held.`,
       ]
     : [
@@ -2331,7 +2322,10 @@ async function createListing(args: Record<string, unknown>) {
     method: "POST",
     body: JSON.stringify(body),
   });
-  if (res.error) return toolError(res.error);
+  if (res.error) {
+    const suspended = (res.data as any)?.code === "owner_listings_suspended" ? ` ${LISTINGS_SUSPENDED_HINT}` : "";
+    return toolError(`${withErrorCode(res)}${suspended}`);
+  }
 
   const d = (res.data || {}) as any;
   const eq = d.equipment || {};
@@ -2356,7 +2350,7 @@ async function createListing(args: Record<string, unknown>) {
       ``,
       `Listing ID: ${eq.id || "unknown"}`,
       `Status: ${listingStatus}`,
-      `${eq.title || args.title}: $${args.daily_rate_usd}/day${eq.billing_mode === "METERED" ? ` · METERED at $${args.hourly_rate_usd}/hr (billed per minute)` : ""}`,
+      `${eq.title || args.title}, your rate: $${args.daily_rate_usd}/day${eq.billing_mode === "METERED" ? ` · METERED at $${args.hourly_rate_usd}/hr (billed per minute)` : ""}`,
       photoNote,
       ``,
       listingStatus === "ACTIVE"
@@ -2652,11 +2646,11 @@ async function cancelBooking(args: Record<string, unknown>) {
   );
   if (res.error) {
     // PAYMENTS PAUSE: a metered booking with usage to bill is not cancelled while
-    // RIGShare payments are paused (as the tool description says):
+    // payments for its division (always Robotics & AI) are paused, as the tool description says:
     // it stays open and its usage is settled after the pause lifts.
     const paused = (res.data as any)?.code === "payments_paused";
     return toolError(
-      `${withErrorCode(res)}${paused ? " The cancellation was not made now: nothing is charged yet, and the booking is settled and closed after RIGShare payments resume, with no further call needed." : ""}`,
+      `${withErrorCode(res)}${paused ? " The cancellation was not made now: nothing is charged yet, and the booking is settled and closed after payments for Robotics & AI resume, with no further call needed." : ""}`,
     );
   }
 
@@ -2694,7 +2688,7 @@ async function cancelBooking(args: Record<string, unknown>) {
       ? `Security deposit hold: ${usd(deposit.amount_usd, deposit.amount_cents)}, ${deposit.disposition === "released" ? "released (not charged)" : deposit.disposition}`
       : `Deposit: none was held (RIGShare holds no deposit on new bookings)`,
     d.settled
-      ? `Metered usage settled: ${usd(d.billed_usd, d.billed_cents)} charged for actual usage`
+      ? `Metered usage settled: ${usd(d.billed_usd, d.billed_cents)} charged`
       : null,
     ``,
     `This cancels the booking and issues any refund per policy. The refund was computed server-side; it cannot be re-issued (terminal-safe).`,
@@ -2702,11 +2696,17 @@ async function cancelBooking(args: Record<string, unknown>) {
   return toolText(lines.join("\n"));
 }
 
+/** The page of a per-minute booking (always Robotics & AI), where the renter has the session controls. */
+function meteredBookingPage(bookingId: unknown): string {
+  return `https://www.rigshare.app/robotics-ai/booking/${encodeURIComponent(String(bookingId))}`;
+}
+
 /**
- * MONEY PATH — raise the authorized per-minute budget on a running METERED
- * session. The additional hold + budget increase are computed server-side from
- * the canonical per-minute rate; the client only picks a fixed extension length
- * (15/30/60 min). Renders the newly authorized budget.
+ * MONEY PATH: raise the authorized per-minute budget on a running METERED
+ * session. Since 2026-12-08 the server refuses every call (403
+ * agent_extend_needs_renter_authorization): the renter extends on the booking
+ * page. The tool stays, so an existing client gets that answer and not an
+ * unknown tool. The success rendering below is for a server that allows it again.
  */
 async function extendSession(args: Record<string, unknown>) {
   if (!RIGSHARE_API_KEY) return toolError(API_KEY_ERROR_MSG);
@@ -2730,7 +2730,11 @@ async function extendSession(args: Record<string, unknown>) {
           : res.status === 503
             ? " No hold was placed and the budget is unchanged."
             : "";
-    return toolError(`${withErrorCode(res)}${noHold}`);
+    const byRenter =
+      (res.data as any)?.code === "agent_extend_needs_renter_authorization"
+        ? ` Tell the renter to extend it on the booking page: ${meteredBookingPage(args.booking_id)}`
+        : "";
+    return toolError(`${withErrorCode(res)}${noHold}${byRenter}`);
   }
 
   const d = (res.data || {}) as any;
@@ -2762,7 +2766,7 @@ async function extendSession(args: Record<string, unknown>) {
 
 /**
  * READ — live metered-usage snapshot (authorized vs used budget, accrued cost,
- * low-budget warning, extension options). Pairs with rigshare_extend_session.
+ * low-budget warning, and the extension options the renter has on the booking page).
  */
 async function getSessionUsage(args: Record<string, unknown>) {
   if (!RIGSHARE_API_KEY) return toolError(API_KEY_ERROR_MSG);
@@ -2804,13 +2808,13 @@ async function getSessionUsage(args: Record<string, unknown>) {
       `Live metered usage:`,
       ``,
       `Booking ID: ${d.booking_id || args.booking_id}`,
-      `Rate: ${dollars(d.rateHourlyCents)}/hr`,
+      `Rate: ${hourlyPrice(d.rateHourlyInclFeeCents == null ? null : d.rateHourlyInclFeeCents / 100, (d.rateHourlyCents ?? 0) / 100)}`,
       `Authorized budget: ${dollars(d.budgetCents)}`,
       `Accrued so far: ${dollars(d.totalCents)} (usage ${dollars(d.usageCents)} + fees ${dollars(d.serviceFeeCents)}) over ${d.usedMinutes ?? 0} min`,
       `Remaining budget: ~${d.remainingMinutes ?? 0} more minutes affordable`,
       `Active session: ${d.hasActiveSession ? "yes" : "no"}`,
-      d.lowBudget ? `⚠ LOW BUDGET: extend soon (rigshare_extend_session) to avoid an auto-stop.` : null,
-      optionLines.length ? `\nExtension options:\n${optionLines.join("\n")}` : "",
+      d.lowBudget ? `⚠ LOW BUDGET: the renter can extend it on the booking page to avoid an auto-stop: ${meteredBookingPage(args.booking_id)}` : null,
+      optionLines.length ? `\nExtension options (the renter picks one on the booking page):\n${optionLines.join("\n")}` : "",
     ]
       .filter((l) => l !== null)
       .join("\n"),
@@ -2885,7 +2889,7 @@ async function saveDraftListing(args: Record<string, unknown>) {
       d.is_new === false ? `(updated the existing draft for this session)` : null,
       ``,
       d.note ||
-        "Saved as draft. Publish when ready (identity + payout setup happen at publish, not now; while RIGShare payments are paused payout setup cannot be started or continued).",
+        "Saved as draft. Publish when ready (identity + payout setup happen at publish, not now; while payments are paused for both divisions payout setup cannot be started or continued).",
     ]
       .filter((l) => l !== null)
       .join("\n"),
@@ -3000,7 +3004,11 @@ async function getSession(args: Record<string, unknown>) {
   );
 }
 
-/** WRITE — publish a draft through the shared publish gate. */
+/** The server's message carries the date the suspension ends. */
+const LISTINGS_SUSPENDED_HINT =
+  "Nothing of this owner's can go live until the suspension ends. Tell the owner, and do not retry before the date above.";
+
+/** WRITE: publish a draft through the shared publish gate. */
 async function publishListing(args: Record<string, unknown>) {
   if (!RIGSHARE_API_KEY) return toolError(API_KEY_ERROR_MSG);
   // Field names expected by POST /api/v1/agent/drafts/{id}/publish: the tool's
@@ -3028,11 +3036,11 @@ async function publishListing(args: Record<string, unknown>) {
       code === "ID_NOT_VERIFIED"
         ? "The owner must complete identity verification in the RIGShare app, then retry."
         : code === "STRIPE_CONNECT_REQUIRED"
-          ? "The owner must finish payout setup (Stripe Connect) in the RIGShare app, then retry. While RIGShare payments are paused that setup cannot be started or continued, so the listing normally stays a draft until payments resume (if Stripe was already reviewing the owner's setup, retry once it completes)."
+          ? "The owner must finish payout setup (Stripe Connect) in the RIGShare app, then retry. While payments are paused for both divisions (Construction and Robotics & AI) that setup cannot be started or continued, so the listing normally stays a draft until they resume (if Stripe was already reviewing the owner's setup, retry once it completes)."
           : code === "TIER_LIMIT" && atTopPlan
             ? "The owner's plan (Enterprise, the top plan) has reached its listing limit. Live, paused and in-review listings count toward it (drafts do not). Delete another listing (one with no active booking) in the RIGShare app, then retry; pausing a listing does not free a slot. Contact support@rigshare.app for a higher limit."
           : code === "TIER_LIMIT"
-            ? "The owner's plan has reached its listing limit. Live, paused and in-review listings count toward it (drafts do not). Upgrade the plan, or delete another listing (one with no active booking) in the RIGShare app, then retry; pausing a listing does not free a slot. While RIGShare payments are paused a new plan cannot be bought, so deleting a listing is the only option until they resume."
+            ? "The owner's plan has reached its listing limit. Live, paused and in-review listings count toward it (drafts do not). Upgrade the plan, or delete another listing (one with no active booking) in the RIGShare app, then retry; pausing a listing does not free a slot. While payments are paused for both divisions (Construction and Robotics & AI) a new plan cannot be bought, so deleting a listing is the only option until they resume."
             : code === "REPLACEMENT_VALUE_REQUIRED"
               ? "A physical (non-remote) listing needs a replacement value to publish: re-save the draft with replacement_value_usd and retry."
             : code === "DEPOSIT_ABOVE_LIMIT"
@@ -3049,6 +3057,8 @@ async function publishListing(args: Record<string, unknown>) {
                   ? "Publishing runs an AI photo check on the listing photos, and the owner has not given permission for it, so no photo was sent and the listing stays a draft. The owner can give that permission in the RIGShare app, then retry."
                 : code === "owner_terms_required"
                   ? "The owner must accept the updated owner terms in the RIGShare app, then retry the publish."
+                : code === "owner_listings_suspended"
+                  ? LISTINGS_SUSPENDED_HINT
                 : code === "OWNERSHIP_NOT_ATTESTED"
                   ? "Confirm with the owner that they own or are authorized to rent this equipment and that it is in safe, working condition, then retry with ownership_ack: true."
                   : "";
@@ -3063,7 +3073,7 @@ async function publishListing(args: Record<string, unknown>) {
       `Status: ${d.status || "ACTIVE"}`,
       d.url ? `Live at: ${d.url}` : null,
       ``,
-      `The listing is live and renters can find it. New bookings open when RIGShare payments are on; while payments are paused, booking requests are refused until they resume. Bookings you receive appear in the owner's dashboard: https://www.rigshare.app/dashboard`,
+      `The listing is live and renters can find it. While payments are paused for the listing's division, booking requests are refused until they resume. Bookings you receive appear in the owner's dashboard: https://www.rigshare.app/dashboard`,
     ]
       .filter((l) => l !== null)
       .join("\n"),
@@ -3169,6 +3179,7 @@ function coercePolicy(p: any): NormalizedPolicy {
     // `null` = unknown, never a default of `true`.
     student_rate_active:
       typeof p.student_rate_active === "boolean" ? p.student_rate_active : null,
+    student_rate_applies_to: typeof p.student_rate_applies_to === "string" ? p.student_rate_applies_to : null,
     subscription_prices: {
       pro: { ...B.subscription_prices.pro, ...(p.subscription_prices?.pro || {}) },
       enterprise: {
@@ -3195,6 +3206,25 @@ function usdFromCents(cents: number): string {
   if (!cents) return "$0";
   return `$${(cents / 100).toFixed(2)}`;
 }
+const FEE_IN = "incl. service fee (+ tax)";
+// An older server sends the owner's rate only: say that the fee comes on top.
+const FEE_ON_TOP = "(before service fee and tax)";
+const PRICE_UNITS = [["hourly", "/hr"], ["four_hour", "/4hr"], ["daily", "/day"], ["weekly", "/wk"], ["monthly", "/mo"]] as const;
+/** A listing's prices for a renter. A weekly or monthly figure the owner did not set is left out. */
+function renterPrices(l: any): string {
+  const withFee = l.prices_incl_service_fee;
+  const parts = PRICE_UNITS.flatMap(([key, unit]) => {
+    const price = withFee ? (withFee[`${key}_derived`] ? null : withFee[`${key}_usd`]) : l.rates_usd?.[key];
+    return price ? [`$${Number(price).toFixed(2)}${unit}`] : [];
+  });
+  return parts.length ? `${parts.join(" · ")} ${withFee ? FEE_IN : FEE_ON_TOP}` : "";
+}
+/** An hourly price for a renter, from the figure with the service fee or, without one, the owner's rate. */
+function hourlyPrice(withFee: number | string | null | undefined, ownerRate: number | string | null | undefined): string {
+  const text = (v: number | string) => (typeof v === "number" ? `$${v.toFixed(2)}` : v);
+  if (withFee != null) return `${text(withFee)}/hr ${FEE_IN}`;
+  return ownerRate == null ? "the hourly rate" : `${text(ownerRate)}/hr ${FEE_ON_TOP}`;
+}
 function capLabel(n: number | null | undefined): string {
   // -1 is the /policy payload's sentinel for "unlimited". null is NOT: it
   // means the payload published no cap for this tier, and rendering that as
@@ -3207,6 +3237,14 @@ function capLabel(n: number | null | undefined): string {
  * Render the "## Economics" block from the policy payload, so a published
  * price change reaches agents WITHOUT republishing this npm package.
  */
+/** Where the student rate applies, in the words of the live field. A value this version does not know is never read as "everywhere". */
+function studentRateScope(appliesTo: string | null): string {
+  if (appliesTo === null) return "";
+  return appliesTo === "robotics_ai_equipment"
+    ? " on Robotics & AI equipment"
+    : ' on some equipment; see "student_rate_applies_to" at /api/public/v1/policy';
+}
+
 function renderEconomics(policy: NormalizedPolicy): string[] {
   const c = policy.commission;
   const fee = policy.renter_service_fee;
@@ -3227,13 +3265,13 @@ function renderEconomics(policy: NormalizedPolicy): string[] {
     // rather than quoting a rate we cannot confirm.
     `- Renters pay up to a ${pctLabel(fee.standard)} service fee on top of your rental total and any delivery fee${
       policy.student_rate_active === true
-        ? ` (reduced to ${pctLabel(fee.student)} for verified students)`
+        ? ` (reduced to ${pctLabel(fee.student)} for verified students${studentRateScope(policy.student_rate_applies_to)})`
         : policy.student_rate_active === null
-          ? " (RIGShare also runs a reduced verified-student rate; whether it is currently being charged is published live at /api/public/v1/policy \"student_rate_active\", which this copy could not reach)"
+          ? " (RIGShare also runs a reduced verified-student rate; whether it is currently being charged, and for which equipment, is published live at /api/public/v1/policy \"student_rate_active\", which this copy could not reach)"
           : ""
     }; doesn't reduce your payout`,
     `- RIGShare holds NO security deposit. Physical listings may DISPLAY an owner-stated deposit figure (deposit_display_cents: null means none stated, 0 means the owner requires none); it is never held or charged unless the renter expressly accepts a damage claim, and an accepted claim is never charged above it. METERED per-minute Tech sessions display no figure; the renter authorizes a usage budget instead`,
-    "- Payouts via Stripe Connect: your share is released to your Stripe account 48 hours after the rental is complete, once RIGShare payments are running (releases wait while payments are paused); the bank deposit then follows Stripe's payout schedule",
+    "- Payouts via Stripe Connect: your share is released to your Stripe account 48 hours after the rental is complete (releases wait while payments are paused for the rental's division); the bank deposit then follows Stripe's payout schedule",
     "- Buy-now-pay-later at checkout where offered (Affirm)",
     "",
   ];

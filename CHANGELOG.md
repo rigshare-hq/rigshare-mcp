@@ -11,6 +11,50 @@ their own; those entries say which published release first included them.
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-23
+
+Brings the tool descriptions, the prompts and the owner guide back in line with
+what the RIGShare API does today. No tool or input was added or removed; the output
+schemas now allow fields that are not declared.
+
+### Changed
+- Listings, per-minute quotes and live usage show the price a renter pays, with the
+  renter service fee included and before sales tax. `rates_usd` in the structured
+  answer is still the owner's own rate. `min_price_daily_usd` and
+  `max_price_daily_usd` now mean that price too.
+- `rigshare_extend_session` says that extending is not available through the API
+  today: the server refuses every call with 403
+  `agent_extend_needs_renter_authorization` and places no hold, because a further
+  hold needs the renter's own authorization. The refusal, the low budget warning of
+  `rigshare_get_session_usage` and the guided prompts now send the renter to the
+  booking page.
+- `rigshare_create_booking` says that the renter pays at the booking URL whatever
+  the key's auto-pay setting; RIGShare charges no saved card for a booking an agent
+  creates. A METERED booking is reported with its session budget, which the renter
+  authorizes on the booking page.
+- Payments can be paused for one division (Construction or Robotics & AI) or for
+  both. Every sentence about a pause now says which one it means: booking and payout
+  releases follow the listing's division, a per-minute session follows Robotics & AI,
+  and payout setup and plan purchases stop only while both are paused.
+- Per-minute listings: the descriptions and the listing details say that a minimum
+  charge applies once a session starts, where they said that only actual usage is
+  charged.
+- The owner guide names the equipment the reduced verified-student rate is for, when
+  the live policy says so.
+- The bundled copy of the policy, used when the live one cannot be reached, has the
+  live wording again, without the retired keys the feed stopped sending on 2026-11-09
+  (deposit tiers, retry counts, the grime flag).
+
+### Fixed
+- An MCP client that checks answers against the output schema refused the answers of
+  `rigshare_get_equipment`, `rigshare_quote_booking` and
+  `rigshare_get_session_usage`, because the server sends more fields than the schema
+  declared. The schemas now allow them.
+- `rigshare_create_booking` explains 409 `waiver_version_changed`: it names the
+  waiver in force and asks for the renter's consent again.
+- `rigshare_create_listing` shows the server's machine `code` on a refusal, and both
+  it and `rigshare_publish_listing` explain `owner_listings_suspended`.
+
 ## [2.3.0] - 2026-12-03
 
 This release also includes the change listed under 2.2.2 below, which was not

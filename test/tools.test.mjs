@@ -171,8 +171,9 @@ check("search: header 'Found 1 matching listings (page 1 of 1)'",
   searchTxt.includes("Found 1 matching listings (page 1 of 1). Showing 1 on this page:"));
 check("search: row '1. H100 Rig (robotics-ai/AI_COMPUTE)'",
   searchTxt.includes("1. H100 Rig (robotics-ai/AI_COMPUTE)"));
-check("search: renders '$3/hr' + 'remote (SSH)' + 'CUDA'",
-  searchTxt.includes("$3/hr") && searchTxt.includes("remote (SSH)") && searchTxt.includes("CUDA"));
+check("search: renders the hourly price + 'remote (SSH)' + 'CUDA'",
+  searchTxt.includes("$3.00/hr") && searchTxt.includes("remote (SSH)") && searchTxt.includes("CUDA"));
+check("search: an owner's rate without the fee figure is labelled", searchTxt.includes("$60.00/day (before service fee and tax)"));
 
 // (2) Authed read — quote_booking (FIXED breakdown)
 mockFetch({
@@ -672,6 +673,7 @@ globalThis.fetch = async () => ({
     // The live payload is the ONLY place this can be known. `true` here is what
     // licenses the "reduced to 3%" clause below.
     student_rate_active: true,
+    student_rate_applies_to: "robotics_ai_equipment",
     subscription_prices: {
       pro: { monthly_cents: 5999, yearly_cents: 59900 },
       enterprise: { monthly_cents: 14999, yearly_cents: 149900 },
@@ -696,6 +698,30 @@ check(
   "onboarding: quotes the student reduction ONLY because /policy said the rate is active",
   liveTxt.includes("reduced to 3% for verified students"),
 );
+check(
+  "onboarding: says the student reduction is for Robotics & AI equipment when /policy says so",
+  liveTxt.includes("(reduced to 3% for verified students on Robotics & AI equipment)"),
+);
+{
+  // The copy is cached for ten minutes: step past it to read other answers.
+  const realNow = Date.now;
+  const base = await (await globalThis.fetch("policy")).json();
+  let minutes = 0;
+  const onboardingWith = async (over) => {
+    minutes += 11;
+    const at = minutes * 60_000;
+    Date.now = () => realNow() + at;
+    const body = { ...base, ...over };
+    if (over.student_rate_applies_to === undefined) delete body.student_rate_applies_to;
+    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => body });
+    return textOf(await client.callTool({ name: "rigshare_get_owner_onboarding", arguments: { equipment_type: "excavator" } }));
+  };
+  check("onboarding: a server without the field names no limit", (await onboardingWith({})).includes("(reduced to 3% for verified students)"));
+  const other = await onboardingWith({ student_rate_applies_to: "something_new" });
+  check("onboarding: a limit this version does not know is never read as everywhere", other.includes("for verified students on some equipment;") && !other.includes("something_new"));
+  check("onboarding: with the rate off there is no student clause", !(await onboardingWith({ student_rate_active: false, student_rate_applies_to: "robotics_ai_equipment" })).includes("for verified students"));
+  Date.now = realNow;
+}
 
 // ── Session connection guidance: never the raw tunnel address ─────────
 console.log("\n[session connection]");

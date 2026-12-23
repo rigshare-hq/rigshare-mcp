@@ -6,18 +6,18 @@
     "url": "https://github.com/rigshare-hq/rigshare-mcp",
     "source": "github"
   },
-  "version": "2.3.0",
+  "version": "2.4.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "rigshare-mcp",
-      "version": "2.3.0",
+      "version": "2.4.0",
       "transport": {
         "type": "stdio"
       },
       "environmentVariables": [
         {
-          "description": "RIGShare API key (Bearer format). Required for the authenticated tools (booking, listing, session, quote, availability, cancel, extend, usage, and draft management). Without it, the public read-only tools (search, get equipment, list categories, owner onboarding) still work. Create a key at https://www.rigshare.app/enterprise (API keys need a Pro or Enterprise plan; while RIGShare payments are paused a new plan cannot be bought) or contact support@rigshare.app.",
+          "description": "RIGShare API key (Bearer format). Required for the authenticated tools (booking, listing, session, quote, availability, cancel, usage, and draft management). Without it, the public read-only tools (search, get equipment, list categories, owner onboarding) still work. Create a key at https://www.rigshare.app/enterprise (API keys need a Pro or Enterprise plan; while payments are paused for both divisions a new plan cannot be bought) or contact support@rigshare.app.",
           "isRequired": false,
           "format": "string",
           "isSecret": true,

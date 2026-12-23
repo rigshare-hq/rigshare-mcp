@@ -123,11 +123,11 @@
             "type": "integer"
           },
           "max_price_daily_usd": {
-            "description": "Upper bound on the listing's daily rate, in USD.",
+            "description": "Upper bound on the listing's daily price, in USD, renter service fee included.",
             "type": "number"
           },
           "min_price_daily_usd": {
-            "description": "Lower bound on the listing's daily rate, in USD.",
+            "description": "Lower bound on the listing's daily price, in USD, renter service fee included.",
             "type": "number"
           },
           "page": {
@@ -163,7 +163,7 @@
       "name": "rigshare_search_equipment",
       "outputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "listings": {
             "items": {
@@ -343,7 +343,7 @@
       "name": "rigshare_get_equipment",
       "outputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "billing": {
             "anyOf": [
@@ -551,7 +551,7 @@
       "name": "rigshare_list_my_bookings",
       "outputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "bookings": {
             "items": {
@@ -599,7 +599,7 @@
       "name": "rigshare_list_my_sessions",
       "outputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "sessions": {
             "items": {
@@ -686,7 +686,7 @@
             "type": "string"
           },
           "waiver_version": {
-            "description": "Version of the waiver the renter accepted. Omit to use the current version.",
+            "description": "Version of the waiver the renter accepted. Omit to use the version in force. An older one is refused with 409 waiver_version_changed, which names the version in force.",
             "maxLength": 50,
             "type": "string"
           }
@@ -702,7 +702,7 @@
       "name": "rigshare_quote_booking",
       "outputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "basic_insurance_cents": {
             "type": [
@@ -927,7 +927,7 @@
             "type": "string"
           },
           "waiver_version": {
-            "description": "Version of the waiver the renter accepted. Omit to use the current version.",
+            "description": "Version of the waiver the renter accepted. Omit to use the version in force. An older one is refused with 409 waiver_version_changed, which names the version in force.",
             "maxLength": 50,
             "type": "string"
           }
@@ -1218,7 +1218,7 @@
       "name": "rigshare_check_availability",
       "outputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "blocks": {
             "items": {
@@ -1458,7 +1458,7 @@
       "name": "rigshare_get_session_usage",
       "outputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "billedCents": {
             "type": [
