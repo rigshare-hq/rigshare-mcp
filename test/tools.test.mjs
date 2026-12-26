@@ -360,7 +360,8 @@ check(
 );
 check(
   "onboarding (construction): GPS is an Enterprise plan feature",
-  constructionTxt.includes("(CalAmp, Samsara, OneStepGPS) on the Enterprise plan, for owners"),
+  constructionTxt.includes("**GPS tracking** for owners with their own supported GPS tracker, on the Enterprise plan (website and mobile apps)") &&
+    !/CalAmp|Samsara|OneStep/i.test(constructionTxt),
 );
 check(
   "onboarding: no setup-time estimates or 'Payouts arrive 48h'",

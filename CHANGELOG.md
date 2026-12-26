@@ -11,6 +11,12 @@ their own; those entries say which published release first included them.
 
 ## [Unreleased]
 
+### Changed
+- `rigshare_get_owner_onboarding` no longer names tracker brands: an owner on the
+  Enterprise plan can connect their own supported GPS tracker.
+- `rigshare_sync_availability` says what a conflict means today: the RIGShare booking
+  stays, and the days of the window are closed to other renters all the same.
+
 ## [2.4.0] - 2026-12-23
 
 Brings the tool descriptions, the prompts and the owner guide back in line with

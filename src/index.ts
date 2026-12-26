@@ -981,9 +981,10 @@ registerRigTool(
       "rigshare_create_listing). SNAPSHOT semantics: the blocks you send REPLACE",
       "all previously-synced blocks for that external_id (pass an empty blocks",
       "array to clear them). Windows that overlap an APPROVED, CONFIRMED or",
-      "IN_PROGRESS RIGShare booking are rejected and reported back (you can't",
-      "retroactively block days already promised to a renter); the other",
-      "windows are still applied. Every block must end after it starts and",
+      "IN_PROGRESS RIGShare booking are reported back as conflicts: that",
+      "booking stays (you can't take back days already promised to a renter),",
+      "and the window's days are closed to other renters all the same (see",
+      "each conflict's `closed`). Every block must end after it starts and",
       "carry Z or a UTC offset; otherwise the whole sync is refused and nothing",
       "changes. Owner-created blocks set in the RIGShare UI are left untouched.",
       "Returns the applied count + any conflicts.",
@@ -1866,7 +1867,7 @@ async function getOwnerOnboarding(args: Record<string, unknown>) {
       "",
       "- **Identity verification** (Stripe Identity government photo ID + selfie match) on every renter, so you know who's taking your gear",
       "- **Renter insurance choice**: on each booking the renter either provides their own certificate of insurance for you to review or accepts RIGShare's Liability Acknowledgment Waiver. RIGShare does not sell insurance and does not verify certificates.",
-      "- **GPS tracking integrations** (CalAmp, Samsara, OneStepGPS) on the Enterprise plan, for owners who already have one of those trackers",
+      "- **GPS tracking** for owners with their own supported GPS tracker, on the Enterprise plan (website and mobile apps)",
       "- **Two-sided handoff verification**: both parties verify at pickup/return",
       "- **Optional owner delivery**: owners can deliver gear to the renter for a fee",
       "- **Timestamped pickup and return photos** document the machine's condition, with an AI-assisted comparison that you review",
@@ -2522,7 +2523,7 @@ async function syncAvailability(args: Record<string, unknown>) {
   const conflictLines = conflicts.map((c: any, i: number) => {
     const start = new Date(c.starts_at);
     const end = new Date(c.ends_at);
-    return `   ${i + 1}. ${start.toLocaleDateString()} → ${end.toLocaleDateString()}${c.reason ? ` (${c.reason})` : ""}`;
+    return `   ${i + 1}. ${start.toLocaleDateString()} → ${end.toLocaleDateString()}${c.reason ? ` (${c.reason})` : ""}${c.closed ? ". Closed to other renters." : ""}`;
   });
 
   return toolText(
@@ -2532,8 +2533,8 @@ async function syncAvailability(args: Record<string, unknown>) {
       `Status: ${result.status || "synced"}`,
       result.equipment_id ? `Equipment: ${result.equipment_id}` : null,
       `Blocks applied: ${result.blocks_created ?? summary.blocks_created ?? 0}`,
-      `Conflicts (skipped: an approved, confirmed or in-progress RIGShare booking already covers them): ${result.blocks_conflicting ?? summary.conflicts ?? 0}`,
-      conflictLines.length ? `\nConflicting windows (not blocked):\n${conflictLines.join("\n")}` : "",
+      `Conflicts (an approved, confirmed or in-progress RIGShare booking is on some of these days and stays): ${result.blocks_conflicting ?? summary.conflicts ?? 0}`,
+      conflictLines.length ? `\nConflicting windows:\n${conflictLines.join("\n")}` : "",
       ``,
       `Snapshot semantics: these blocks REPLACED the previously-synced set for this external_id.`,
     ]
