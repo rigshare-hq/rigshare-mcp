@@ -12,6 +12,8 @@ their own; those entries say which published release first included them.
 ## [Unreleased]
 
 ### Changed
+- `rigshare_search_equipment` and `rigshare_get_equipment` show the price per hour of a per-minute listing with its
+  minimum charge in dollars, and no daily price, because such a listing cannot be booked by the day.
 - `rigshare_get_owner_onboarding` no longer names tracker brands: an owner on the
   Enterprise plan can connect their own supported GPS tracker.
 - `rigshare_sync_availability` says what a conflict means today: the RIGShare booking

@@ -1736,7 +1736,7 @@ async function getEquipment(args: Record<string, unknown>) {
 
   const billing =
     l.billing?.mode === "METERED"
-      ? `Billing: METERED, billed per minute of session time at ${hourlyPrice(l.prices_incl_service_fee?.metered_hourly_usd, l.billing.metered_rate_usd_per_hour)}. Booking authorizes a budget (pass budget_usd to rigshare_create_booking); the minutes used are charged, with a minimum charge once a session starts (rigshare_quote_booking shows it), and no deposit.`
+      ? `Billing: METERED, billed per minute of session time. Booking authorizes a budget (pass budget_usd to rigshare_create_booking); the minutes used are charged, with a minimum charge once a session starts (rigshare_quote_booking shows this renter's own), and no deposit.`
       : null;
 
   const description = [
@@ -3211,9 +3211,25 @@ const FEE_IN = "incl. service fee (+ tax)";
 // An older server sends the owner's rate only: say that the fee comes on top.
 const FEE_ON_TOP = "(before service fee and tax)";
 const PRICE_UNITS = [["hourly", "/hr"], ["four_hour", "/4hr"], ["daily", "/day"], ["weekly", "/wk"], ["monthly", "/mo"]] as const;
-/** A listing's prices for a renter. A weekly or monthly figure the owner did not set is left out. */
+/** The minimum charge of a listing that is paid by the minute, "$3.53"; null when the server did not send it. */
+function meteredMinimum(l: any): string | null {
+  const cents = l.prices_incl_service_fee?.minimum_charge_cents;
+  return typeof cents === "number" && cents > 0 ? usdFromCents(cents) : null;
+}
+/**
+ * A listing's prices for a renter. A weekly or monthly figure the owner did not set is left out. A listing that is paid
+ * by the minute has one price, per hour, always with its minimum charge beside it, and none by the day, because nobody
+ * can book it by the day.
+ */
 function renterPrices(l: any): string {
   const withFee = l.prices_incl_service_fee;
+  if (l.billing?.mode === "METERED") {
+    const minimum = meteredMinimum(l);
+    if (!minimum || withFee.metered_hourly_usd == null) {
+      return "price per hour and minimum charge: call rigshare_quote_booking";
+    }
+    return `${hourlyPrice(withFee.metered_hourly_usd, null)} · minimum charge from ${minimum}, plus any tax; the total depends on the time`;
+  }
   const parts = PRICE_UNITS.flatMap(([key, unit]) => {
     const price = withFee ? (withFee[`${key}_derived`] ? null : withFee[`${key}_usd`]) : l.rates_usd?.[key];
     return price ? [`$${Number(price).toFixed(2)}${unit}`] : [];

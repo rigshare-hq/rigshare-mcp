@@ -174,7 +174,7 @@ console.log("\n[12] an answer may carry more fields than the package declares:")
 // advertised output schema, as MCP clients do. The server sends more fields than are declared.
 const LISTING = {
   id: BID, title: "GPU node", division: "robotics-ai", category: "AI_COMPUTE", url: "https://www.rigshare.app/robotics-ai/equipment/x",
-  rates_usd: { hourly: 4, daily: 96 }, prices_incl_service_fee: { hourly_usd: 4.28, daily_usd: 102.72, metered_hourly_usd: 4.28 }, display_note: "note",
+  rates_usd: { hourly: 4, daily: 96 }, prices_incl_service_fee: { hourly_usd: 4.28, daily_usd: 102.72, metered_hourly_usd: 4.28, minimum_charge_cents: 353 }, display_note: "note",
   billing: { mode: "METERED", metered_rate_usd_per_hour: 4 }, remote_access: { enabled: true, access_type: "SSH" }, rating: { average: null, count: 0 },
   deposit_usd: null, deposit_held: false, images: [], some_new_field: 1,
 };
@@ -207,7 +207,15 @@ check("search: no price bound, no basis", !asked.includes("price_basis"));
 const one = await say("rigshare_get_equipment", { id: BID }, { data: DAILY });
 check("get_equipment: prices with the fee", one.includes(`Prices: ${PRICES}`) && !one.includes("$100"));
 const perMinute = await say("rigshare_get_equipment", { id: BID }, { data: LISTING });
-check("get_equipment: a per-minute rate with the fee", perMinute.includes("at $4.28/hr incl. service fee (+ tax). Booking") && !perMinute.includes("$4.00"));
+const PER_MINUTE = "$4.28/hr incl. service fee (+ tax) · minimum charge from $3.53, plus any tax; the total depends on the time";
+check("get_equipment: a per-minute rate with the fee and its minimum charge, no daily price", perMinute.includes(`Prices: ${PER_MINUTE}`) && !perMinute.includes("$4.00") && !perMinute.includes("102.72"));
+const perMinuteFound = await say("rigshare_search_equipment", {}, { data: [LISTING], pagination: { total: 1, page: 1, total_pages: 1 } });
+check("search: a per-minute rate with its minimum charge, no daily price", perMinuteFound.includes(PER_MINUTE) && !perMinuteFound.includes("102.72"));
+const noMinimum = { ...LISTING, prices_incl_service_fee: { ...LISTING.prices_incl_service_fee, minimum_charge_cents: null } };
+for (const [name, args, body] of [["rigshare_get_equipment", { id: BID }, { data: noMinimum }], ["rigshare_search_equipment", {}, { data: [noMinimum], pagination: { total: 1, page: 1, total_pages: 1 } }]]) {
+  const text = await say(name, args, body);
+  check(`${name}: no minimum known, so no price and the way to it`, !text.includes("$4.28") && !text.includes("102.72") && text.includes("rigshare_quote_booking"));
+}
 const METERED_QUOTE = { billing_mode: "METERED", rate_hourly_cents: 400, rate_hourly_usd: "$4.00", min_budget_cents: 500, presets: [] };
 const quoted = await say("rigshare_quote_booking", { equipment_id: BID, ...DATES }, { ...METERED_QUOTE, rate_hourly_incl_service_fee_usd: "$4.28" });
 check("quote: a per-minute rate with the fee", quoted.includes("Rate: $4.28/hr incl. service fee (+ tax)") && !quoted.includes("$4.00"));
