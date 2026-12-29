@@ -12,6 +12,10 @@ their own; those entries say which published release first included them.
 ## [Unreleased]
 
 ### Changed
+- `rigshare_cancel_booking` names the refund steps by the day the booking was made: three steps for a physical booking
+  made on or after January 15, 2027 (3 or more days before the start, 1 or 2 days, the same day), with the full rental
+  amount back within 30 minutes of payment, and the earlier four for one made before that day. Publish it on or after
+  that day, not earlier.
 - `rigshare_search_equipment` and `rigshare_get_equipment` show the price per hour of a per-minute listing with its
   minimum charge in dollars, and no daily price, because such a listing cannot be booked by the day.
 - `rigshare_get_owner_onboarding` no longer names tracker brands: an owner on the
